@@ -48,29 +48,21 @@ A retried request carries the same `eventId`, so use it to ignore duplicates.
 
 The webhook URL is the only credential the app sends, so include a long random token in it and have your server reject requests without it.
 
-A minimal receiver in Python, with no dependencies:
+### Optional: QR code
 
-```python
-from http.server import BaseHTTPRequestHandler, HTTPServer
-import json
+To let users connect to your endpoint quickly, you can generate a QR code for the app to read. Encode either the webhook URL itself:
 
-TOKEN = "replace-with-a-long-random-string"
-
-class Hook(BaseHTTPRequestHandler):
-    def do_POST(self):
-        if self.path != f"/hook/{TOKEN}":
-            self.send_response(404)
-        else:
-            body = self.rfile.read(int(self.headers["Content-Length"]))
-            event = json.loads(body)
-            print(event["pkgName"], event["title"], event["text"])
-            self.send_response(200)
-        self.end_headers()
-
-HTTPServer(("127.0.0.1", 8000), Hook).serve_forever()
+```
+https://your-endpoint.example.com/hook
 ```
 
-It serves plain HTTP on your own machine, so put it behind a reverse proxy or tunnel that provides HTTPS. Then set the webhook URL in the app to `https://your-domain.example/hook/<your token>`.
+or the deep-link form, which also opens the app when scanned with the phone's camera:
+
+```
+notificationspy://webhook?url=https://your-endpoint.example.com/hook
+```
+
+If the webhook URL has its own query parameters, URL-encode it before putting it into the deep link. The app asks the user to confirm the URL before saving it.
 
 ## Tech stack
 
@@ -85,10 +77,12 @@ It serves plain HTTP on your own machine, so put it behind a reverse proxy or tu
 - `BIND_NOTIFICATION_LISTENER_SERVICE` — required to read notifications; granted explicitly by the user in system settings
 - `INTERNET` — to POST payloads to the webhook
 
-## QR code format
+## Free and open source
 
-Encode a plain `https://` URL to scan it in-app, or use the deep-link format to configure the app directly from a QR scan:
+Notification Spy is a non-commercial project: it's free to use, with no ads or paid features. You're welcome to fork and modify it under the [MIT License](LICENSE).
 
-```
-notificationspy://webhook?url=https://your-endpoint.example.com/hook
-```
+The only version I'm responsible for is the one I distribute through [Google Play](https://play.google.com/store/apps/details?id=com.darkapps.notificationspy), built from the code in [this repository](https://github.com/d-ark/notification-spy). This doesn't extend the warranty or liability terms of the license.
+
+Forks and modified versions are independent of this project. I don't control or endorse them, and I'm not responsible for how they behave or what they're used for. If you publish one, please use your own name and icon so users don't mistake it for the original.
+
+Only use the app on devices you own or are authorised to manage, and respect the privacy of people whose messages appear in your notifications.
