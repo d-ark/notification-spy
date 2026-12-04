@@ -8,22 +8,30 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.darkapps.notificationspy.ui.theme.NotificationSpyTheme
 import java.text.SimpleDateFormat
@@ -34,16 +42,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!Settings.Secure.getString(contentResolver, "enabled_notification_listeners")
-                .contains(packageName)
-        ) {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        }
         handleDeepLink(intent)
         enableEdgeToEdge()
         setContent {
             NotificationSpyTheme {
                 MainScreen()
+                NotificationAccessPrompt()
             }
         }
     }
@@ -64,7 +68,61 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@Composable
+private fun NotificationAccessPrompt() {
+    val context = LocalContext.current
+    var hasAccess by remember { mutableStateOf(true) }
+    var dismissed by rememberSaveable { mutableStateOf(false) }
+
+    // Re-checked on every resume, so the dialog closes after access is granted in Settings
+    LifecycleResumeEffect(Unit) {
+        hasAccess = context.packageName in NotificationManagerCompat.getEnabledListenerPackages(context)
+        onPauseOrDispose { }
+    }
+
+    if (hasAccess || dismissed) return
+
+    AlertDialog(
+        onDismissRequest = { dismissed = true },
+        title = { Text("Allow notification access") },
+        text = {
+            Text(
+                "To forward notifications, Notification Spy needs permission to read them. " +
+                    "Android grants this for all apps, but only notifications from apps you switch on " +
+                    "are saved on this device and sent to your webhook, including their title, text and other details.\n\n" +
+                    "On the next screen, turn on access for Notification Spy. You can turn it off at any time."
+            )
+        },
+        confirmButton = {
+            Button(onClick = {
+                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }) { Text("Open settings") }
+        },
+        dismissButton = {
+            TextButton(onClick = { dismissed = true }) { Text("Not now") }
+        }
+    )
+}
+
 private enum class Tab { HISTORY, APPS, SETTINGS }
+
+private enum class HistoryFilter(val label: String, val statuses: Set<String>?) {
+    ALL("All", null),
+    SUCCESS("Success", setOf(EventStatus.SUCCESS)),
+    ERROR("Error", setOf(EventStatus.FAILED, EventStatus.RETRYING))
+}
+
+@Composable
+private fun ScreenHeader(title: String, description: String, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.titleLarge)
+        Text(
+            description,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
 
 @Composable
 fun MainScreen(vm: AppViewModel = viewModel()) {
@@ -138,19 +196,22 @@ private fun SetupScreen(vm: AppViewModel, onScanQr: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 24.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text("Welcome", style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Enter a webhook URL to start forwarding notifications",
+                "Notification Spy forwards notifications from apps you choose to your own server. " +
+                    "Enter the webhook URL (the https:// address that should receive them), then pick the apps on the Apps tab.",
                 style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(Modifier.height(32.dp))
+            ServerSetupLink()
+            Spacer(Modifier.height(24.dp))
             WebhookForm(vm = vm, onScanQr = onScanQr)
             Spacer(Modifier.height(24.dp))
             QrFormatHint()
@@ -201,6 +262,8 @@ private fun WebhookForm(vm: AppViewModel, onScanQr: () -> Unit) {
     val savedUrl by vm.webhookUrl.collectAsState()
     var urlInput by remember(savedUrl) { mutableStateOf(savedUrl) }
 
+    val isInvalid = urlInput.isNotBlank() && !isHttpsUrl(urlInput)
+
     OutlinedTextField(
         value = urlInput,
         onValueChange = { urlInput = it },
@@ -208,12 +271,11 @@ private fun WebhookForm(vm: AppViewModel, onScanQr: () -> Unit) {
         modifier = Modifier.fillMaxWidth(),
         singleLine = true,
         placeholder = { Text("https://example.com/webhook") },
-        isError = urlInput.isNotBlank() && !isHttpsUrl(urlInput),
-        supportingText = {
-            if (urlInput.isNotBlank() && !isHttpsUrl(urlInput)) Text("Webhook URL must start with https://")
-        }
+        isError = isInvalid,
+        supportingText = if (isInvalid) {
+            { Text("Webhook URL must start with https://") }
+        } else null
     )
-    Spacer(Modifier.height(8.dp))
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
@@ -233,8 +295,20 @@ private fun WebhookForm(vm: AppViewModel, onScanQr: () -> Unit) {
 }
 
 @Composable
+private fun ServerSetupLink() {
+    val uriHandler = LocalUriHandler.current
+    TextButton(
+        contentPadding = PaddingValues(0.dp),
+        onClick = { uriHandler.openUri("https://github.com/d-ark/notification-spy#server-setup") }
+    ) {
+        Text("How to set up your server")
+    }
+}
+
+@Composable
 private fun QrFormatHint() {
     Card(
+        modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -263,25 +337,80 @@ private fun HistoryTab(vm: AppViewModel) {
     val events by vm.events.collectAsState()
     val appNames by vm.packageNameToAppName.collectAsState()
 
-    if (events.isEmpty()) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("No events yet", style = MaterialTheme.typography.bodyLarge)
-        }
-        return
+    var filter by rememberSaveable { mutableStateOf(HistoryFilter.ALL) }
+    var confirmClear by rememberSaveable { mutableStateOf(false) }
+    val visibleEvents = remember(events, filter) {
+        events.filter { filter.statuses?.contains(it.status) != false }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        items(events, key = { it.id }) { event ->
-            EventRow(
-                event = event,
-                appName = appNames[event.packageName] ?: event.packageName,
-                onRetry = { vm.retryEvent(event) }
-            )
+    Column(Modifier.fillMaxSize()) {
+        ScreenHeader(
+            "History",
+            "Notifications forwarded to your webhook in the last 30 days, and whether each one was delivered.",
+            Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp)
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            HistoryFilter.entries.forEach { option ->
+                FilterChip(
+                    selected = filter == option,
+                    onClick = { filter = option },
+                    label = { Text(option.label) }
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = { confirmClear = true }, enabled = events.isNotEmpty()) {
+                Text("Clear")
+            }
         }
+
+        if (visibleEvents.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    when {
+                        events.isEmpty() -> "No events yet. Turn on at least one app on the Apps tab; its new notifications will show up here."
+                        filter == HistoryFilter.SUCCESS -> "No successful deliveries"
+                        else -> "No failed deliveries"
+                    },
+                    style = MaterialTheme.typography.bodyLarge,
+                    textAlign = TextAlign.Center
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(visibleEvents, key = { it.id }) { event ->
+                    EventRow(
+                        event = event,
+                        appName = appNames[event.packageName] ?: event.packageName,
+                        onRetry = { vm.retryEvent(event) }
+                    )
+                }
+            }
+        }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear history?") },
+            text = { Text("This removes all events from this device and can't be undone. Deliveries already queued will still be sent.") },
+            confirmButton = {
+                Button(onClick = {
+                    vm.clearHistory()
+                    confirmClear = false
+                }) { Text("Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) { Text("Cancel") }
+            }
+        )
     }
 }
 
@@ -364,21 +493,59 @@ private fun AppsTab(vm: AppViewModel) {
         )
     }
 
-    LazyColumn(Modifier.fillMaxSize()) {
-        items(sortedApps, key = { it.packageName }) { app ->
-            ListItem(
-                headlineContent = { Text(app.appName) },
-                supportingContent = {
-                    Text(app.packageName, style = MaterialTheme.typography.bodySmall)
-                },
-                trailingContent = {
-                    Switch(
-                        checked = app.packageName in allowedPackages,
-                        onCheckedChange = { enabled -> vm.toggleApp(app.packageName, enabled) }
-                    )
-                }
+    var query by rememberSaveable { mutableStateOf("") }
+    val visibleApps = sortedApps.filter {
+        it.appName.contains(query.trim(), ignoreCase = true) ||
+            it.packageName.contains(query.trim(), ignoreCase = true)
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            ScreenHeader(
+                "Apps",
+                "Choose which apps to watch. Only notifications from apps switched on here are sent to your webhook."
             )
-            HorizontalDivider()
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("Search apps") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = if (query.isNotEmpty()) {
+                    {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                        }
+                    }
+                } else null
+            )
+        }
+
+        if (visibleApps.isEmpty()) {
+            Text(
+                "No apps match your search",
+                modifier = Modifier.fillMaxWidth().padding(24.dp),
+                textAlign = TextAlign.Center
+            )
+        }
+
+        LazyColumn(Modifier.fillMaxSize()) {
+            items(visibleApps, key = { it.packageName }) { app ->
+                ListItem(
+                    headlineContent = { Text(app.appName) },
+                    supportingContent = {
+                        Text(app.packageName, style = MaterialTheme.typography.bodySmall)
+                    },
+                    trailingContent = {
+                        Switch(
+                            checked = app.packageName in allowedPackages,
+                            onCheckedChange = { enabled -> vm.toggleApp(app.packageName, enabled) }
+                        )
+                    }
+                )
+                HorizontalDivider()
+            }
         }
     }
 }
@@ -392,11 +559,19 @@ private fun SettingsTab(vm: AppViewModel, onScanQr: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text("Webhook", style = MaterialTheme.typography.titleLarge)
-        WebhookForm(vm = vm, onScanQr = onScanQr)
+        ScreenHeader(
+            "Webhook",
+            "The address on your server that receives each notification as an HTTP POST with JSON. " +
+                "Type it or scan a QR code, then save."
+        )
+        ServerSetupLink()
+        Column {
+            WebhookForm(vm = vm, onScanQr = onScanQr)
+        }
 
         if (lastStatus != null) {
             val statusColor = when (lastStatus) {
@@ -424,6 +599,7 @@ private fun SettingsTab(vm: AppViewModel, onScanQr: () -> Unit) {
         QrFormatHint()
 
         TextButton(
+            contentPadding = PaddingValues(0.dp),
             onClick = { uriHandler.openUri("https://d-ark.github.io/notification-spy/privacy-policy.html") }
         ) {
             Text("Privacy policy")

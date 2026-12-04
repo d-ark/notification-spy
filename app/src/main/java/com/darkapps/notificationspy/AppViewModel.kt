@@ -79,6 +79,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun clearHistory() {
+        viewModelScope.launch { dao.deleteAll() }
+    }
+
     fun seedDummyData() {
         viewModelScope.launch(Dispatchers.IO) {
             val now = System.currentTimeMillis()

@@ -24,8 +24,6 @@ class NotificationWorker(context: Context, params: WorkerParameters) : Coroutine
         val payload = inputData.getString(KEY_PAYLOAD) ?: return Result.failure()
         val webhookUrl = inputData.getString(KEY_WEBHOOK_URL) ?: return Result.failure()
 
-        dao.updateStatus(eventId, EventStatus.RETRYING, runAttemptCount)
-
         return withContext(Dispatchers.IO) {
             try {
                 val connection = URL(webhookUrl).openConnection() as HttpURLConnection
@@ -55,6 +53,7 @@ class NotificationWorker(context: Context, params: WorkerParameters) : Coroutine
             dao.updateStatus(eventId, EventStatus.FAILED, runAttemptCount + 1)
             Result.failure()
         } else {
+            dao.updateStatus(eventId, EventStatus.RETRYING, runAttemptCount + 1)
             Result.retry()
         }
     }

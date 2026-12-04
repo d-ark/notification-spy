@@ -36,6 +36,42 @@ Typical uses:
 }
 ```
 
+## Server setup
+
+Notification Spy needs an endpoint of your own to send notifications to. It must:
+
+- be reachable from your phone over `https://`
+- accept `POST` requests with a `Content-Type: application/json` body (see [Webhook payload](#webhook-payload))
+- respond with a `2xx` status within 10 seconds; anything else counts as a failed attempt and is retried, up to 5 attempts in total
+
+A retried request carries the same `eventId`, so use it to ignore duplicates.
+
+The webhook URL is the only credential the app sends, so include a long random token in it and have your server reject requests without it.
+
+A minimal receiver in Python, with no dependencies:
+
+```python
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+
+TOKEN = "replace-with-a-long-random-string"
+
+class Hook(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path != f"/hook/{TOKEN}":
+            self.send_response(404)
+        else:
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            event = json.loads(body)
+            print(event["pkgName"], event["title"], event["text"])
+            self.send_response(200)
+        self.end_headers()
+
+HTTPServer(("127.0.0.1", 8000), Hook).serve_forever()
+```
+
+It serves plain HTTP on your own machine, so put it behind a reverse proxy or tunnel that provides HTTPS. Then set the webhook URL in the app to `https://your-domain.example/hook/<your token>`.
+
 ## Tech stack
 
 - **Kotlin + Jetpack Compose** — UI

@@ -14,6 +14,9 @@ interface EventDao {
     @Query("UPDATE events SET status = :status, retryCount = :retryCount WHERE id = :id")
     suspend fun updateStatus(id: String, status: String, retryCount: Int)
 
+    @Query("DELETE FROM events")
+    suspend fun deleteAll()
+
     @Query("DELETE FROM events WHERE timestamp < :cutoff")
     suspend fun deleteOlderThan(cutoff: Long)
 }
